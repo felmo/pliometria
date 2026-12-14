@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Prueba de saltos</title>
+<link href="https://fonts.googleapis.com/css2?family=Permanent+Marker&family=Barlow+Condensed:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+  :root{--board:#E8EAE7;--ink:#1A1A1A;--blue:#1F4FC9;--red:#D3263A;--green:#2E7D4F;--grey:#7C807C;--rest:#C9CCC8}
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{min-height:100%}
+  body{background:var(--board);color:var(--ink);font-family:"Barlow Condensed",system-ui,sans-serif;
+    padding:calc(env(safe-area-inset-top) + 18px) 20px calc(env(safe-area-inset-bottom) + 18px);
+    display:flex;flex-direction:column;min-height:100vh;-webkit-tap-highlight-color:transparent}
+  body.go{background:#DDE6F7}
+  body.still{background:#F2EBD9}
+  [hidden]{display:none !important}
+  h1{font-family:"Permanent Marker",cursive;font-weight:400;font-size:1.7rem;transform:rotate(-1.5deg);transform-origin:left}
+  section{flex:1;display:flex;flex-direction:column;gap:14px;margin-top:14px}
+  .lead{font-size:1.35rem;line-height:1.25;max-width:32ch}
+  label{font-size:1.3rem;font-weight:700;display:flex;align-items:center;gap:12px}
+  input{font:inherit;font-size:1.4rem;width:7ch;padding:8px 10px;border:3px solid var(--ink);border-radius:10px;background:#fff}
+  .msg{font-size:1.2rem;color:var(--red);min-height:1.5em}
+  .status{font-size:1.4rem;font-weight:700;color:var(--grey)}
+  .big{font-weight:800;font-size:clamp(6rem,36vw,13rem);line-height:.85;font-variant-numeric:tabular-nums}
+  body.go .big{color:var(--blue)}
+  .sub{font-family:"Permanent Marker",cursive;font-size:1.7rem;min-height:1.3em}
+  canvas{width:100%;height:120px;background:#fff;border-radius:10px;border:2px solid var(--rest)}
+  .diag{font-size:1.05rem;color:var(--grey)}
+  .controls{display:flex;gap:10px;margin-top:auto}
+  button{font-family:inherit;font-weight:700;font-size:1.4rem;border:3px solid var(--ink);border-radius:14px;
+    padding:16px 0;background:transparent;color:var(--ink);cursor:pointer;flex:1}
+  button.main{flex:2;background:var(--ink);color:var(--board)}
+  button:disabled{opacity:.35}
+  button:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+  table{width:100%;border-collapse:collapse;font-size:1.25rem;font-variant-numeric:tabular-nums}
+  th{text-align:right;color:var(--grey);font-weight:500;padding:4px 6px;border-bottom:2px solid var(--ink)}
+  td{text-align:right;padding:6px;border-bottom:1px solid var(--rest)}
+  th:first-child,td:first-child{text-align:left}
+  tr.best td{font-weight:800;color:var(--blue)}
+  tr.low td{color:var(--red)}
+  .summary{font-size:1.3rem;line-height:1.35}
+  .summary b{font-weight:800}
+  textarea{width:100%;height:120px;font:12px monospace}
+</style>
+</head>
+<body>
+<h1>Prueba de saltos</h1>
+
+<section id="setup">
+  <p class="lead">Sujeta el teléfono firme contra el pecho, con la pantalla hacia ti y los brazos cruzados encima.</p>
+  <label>Peso (kg) <input id="mass" type="number" inputmode="decimal" placeholder="—"></label>
+  <p class="diag">El peso sirve solo para estimar la potencia. Puedes dejarlo vacío.</p>
+  <p class="msg" id="msg"></p>
+  <div class="controls"><button class="main" id="enable">Activar sensor</button></div>
+</section>
+
+<section id="test" hidden>
+  <div class="status" id="status">Sensor activo</div>
+  <div class="big" id="big">—</div>
+  <div class="sub" id="sub">Elige una prueba</div>
+  <canvas id="trace" width="700" height="240"></canvas>
+  <div class="diag" id="diag"></div>
+  <div class="controls">
+    <button class="alt" id="pogo">10 pogos</button>
+    <button class="main" id="cmj">5 saltos máximos</button>
+  </div>
+</section>
+
+<section id="results" hidden>
+  <div class="status" id="rtitle"></div>
+  <table id="tbl"></table>
+  <div class="summary" id="summary"></div>
+  <textarea id="dump" hidden readonly></textarea>
+  <div class="controls">
+    <button class="alt" id="copy">Copiar datos</button>
+    <button class="main" id="again">Otra prueba</button>
+  </div>
+</section>
+
+<script>
+const G = 9.81;
+const TH = 0.5;        // umbral (g) para marcar despegue y aterrizaje
+const FREE = 0.3;      // durante el vuelo debe bajar de esto
+const MIN_FT = 0.08, MAX_FT = 1.0, MAX_CONTACT = 1.0;
+const $ = id => document.getElementById(id);
+
+/* ---------- audio ---------- */
+let actx = null;
+function audio(){ if(!actx) actx = new (window.AudioContext||window.webkitAudioContext)(); if(actx.state==="suspended") actx.resume(); }
+function beep(f,d,v=.6){ if(!actx) return; const o=actx.createOscillator(), g=actx.createGain();
+  o.type="square"; o.frequency.value=f; g.gain.setValueAtTime(v,actx.currentTime);
+  g.gain.exponentialRampToValueAtTime(.001,actx.currentTime+d); o.connect(g).connect(actx.destination);
+  o.start(); o.stop(actx.currentTime+d); }
+function goSound(){ beep(880,.18,.8); setTimeout(()=>beep(1175,.18,.8),200); setTimeout(()=>beep(1568,.5,.8),400); }
+const sleep = ms => new Promise(r=>setTimeout(r,ms));
+
+/* ---------- sensor ---------- */
+let gotEvent = false, live = [], lastT = null, lastA = null, rateT = [];
+let recording = false, samples = [];
+let below = false, downT = null, minA = 9, landT = null;
+let jumps = [], target = 5, mode = "cmj", calib = null, collecting = null;
+
+function onMotion(e){
+  const g = e.accelerationIncludingGravity;
+  if(!g || g.x == null) return;
+  gotEvent = true;
+  const t = (e.timeStamp || performance.now()) / 1000;
+  const a = Math.hypot(g.x, g.y, g.z) / G;
+  live.push([t,a]); while(live.length && t - live[0][0] > 4) live.shift();
+  rateT.push(t); if(rateT.length > 60) rateT.shift();
+  if(collecting) collecting.push(a);
+  if(recording){ samples.push([+(t).toFixed(4), +a.toFixed(3)]); detect(t,a); }
+  lastT = t; lastA = a;
+}
+const cross = (t0,a0,t1,a1,th) => a1===a0 ? t1 : t0 + (th-a0)/(a1-a0)*(t1-t0);
+
+function detect(t,a){
+  if(lastA == null) return;
+  if(!below && lastA >= TH && a < TH){ below = true; downT = cross(lastT,lastA,t,a,TH); minA = a; return; }
+  if(below){
+    minA = Math.min(minA, a);
+    if(lastA <= TH && a > TH){
+      below = false;
+      const up = cross(lastT,lastA,t,a,TH), ft = up - downT;
+      if(minA < FREE && ft >= MIN_FT && ft <= MAX_FT){
+        const ct = landT != null && downT - landT < MAX_CONTACT ? downT - landT : null;
+        addJump(ft, ct);
+        landT = up;
+      }
+    }
+  }
+}
+
+function addJump(ft, ct){
+  const h = G*ft*ft/8*100;                       // cm
+  const mass = parseFloat($("mass").value);
+  const p = mass > 0 ? 60.7*h + 45.3*mass - 2055 : null;   // Sayers (W)
+  const rsi = ct ? (h/100)/ct : null;
+  jumps.push({ft, ct, h, p, rsi});
+  beep(1320,.07,.5);
+  $("big").textContent = jumps.length;
+  $("sub").textContent = h.toFixed(1) + " cm" + (mode==="pogo" && rsi ? "  ·  RSI " + rsi.toFixed(2) : "");
+  if(jumps.length >= target) finishSoon();
+}
+
+/* ---------- trazo en vivo ---------- */
+const cv = $("trace"), cx = cv.getContext("2d");
+function draw(){
+  const W = cv.width, H = cv.height, max = 4;
+  cx.clearRect(0,0,W,H);
+  const y = a => H - Math.min(a,max)/max*H;
+  cx.strokeStyle = "#C9CCC8"; cx.lineWidth = 2;
+  [1].forEach(v=>{ cx.beginPath(); cx.moveTo(0,y(v)); cx.lineTo(W,y(v)); cx.stroke(); });
+  cx.setLineDash([8,8]); cx.strokeStyle = "#D3263A";
+  cx.beginPath(); cx.moveTo(0,y(TH)); cx.lineTo(W,y(TH)); cx.stroke(); cx.setLineDash([]);
+  if(live.length > 1){
+    const t1 = live[live.length-1][0];
+    cx.strokeStyle = "#1A1A1A"; cx.lineWidth = 3; cx.beginPath();
+    live.forEach(([t,a],i)=>{ const x = W - (t1-t)/4*W; i ? cx.lineTo(x,y(a)) : cx.moveTo(x,y(a)); });
+    cx.stroke();
+  }
+  if(rateT.length > 10){
+    const hz = (rateT.length-1)/(rateT[rateT.length-1]-rateT[0]);
+    $("diag").textContent = "Muestreo " + hz.toFixed(0) + " Hz · ahora " + (lastA||0).toFixed(2) + " g · línea roja = umbral de vuelo";
+  }
+  requestAnimationFrame(draw);
+}
+
+/* ---------- flujo ---------- */
+let wake = null;
+async function lock(){ try{ if("wakeLock" in navigator) wake = await navigator.wakeLock.request("screen"); }catch(e){} }
+
+$("enable").onclick = async () => {
+  audio();
+  $("msg").textContent = "";
+  if(!window.isSecureContext){ $("msg").textContent = "Esta vista no permite usar el sensor. Abre el enlace en Safari."; }
+  try{
+    if(typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function"){
+      const r = await DeviceMotionEvent.requestPermission();
+      if(r !== "granted"){ $("msg").textContent = "Permiso denegado. Cierra la pestaña, vuelve a abrir la página y toca Permitir cuando Safari lo pregunte."; return; }
+    }
+  }catch(e){ $("msg").textContent = "No se pudo pedir el permiso aquí. Abre el enlace en Safari y vuelve a intentar."; return; }
+  window.addEventListener("devicemotion", onMotion);
+  $("enable").textContent = "Esperando datos…";
+  await sleep(1500);
+  if(!gotEvent){ $("enable").textContent = "Activar sensor"; $("msg").textContent = "No llegan datos del sensor. Abre el enlace en Safari (no en la vista previa) y vuelve a intentar."; return; }
+  $("setup").hidden = true; $("test").hidden = false; requestAnimationFrame(draw);
+};
+
+let finishTimer = null, limitTimer = null;
+async function run(m){
+  audio(); lock();
+  mode = m; target = m === "pogo" ? 10 : 5;
+  jumps = []; samples = []; below = false; landT = null; recording = false;
+  $("pogo").disabled = $("cmj").disabled = true;
+
+  document.body.className = "still";
+  $("status").textContent = "Quieto, de pie";
+  $("sub").textContent = "Calibrando…";
+  $("big").textContent = "·";
+  collecting = []; await sleep(2000);
+  const c = collecting; collecting = null;
+  const mean = c.reduce((s,v)=>s+v,0)/c.length;
+  const sd = Math.sqrt(c.reduce((s,v)=>s+(v-mean)**2,0)/c.length);
+  calib = {mean, sd, n:c.length};
+
+  $("status").textContent = m === "pogo" ? "10 pogos seguidos, rápidos y cortos" : "5 saltos máximos, con pausa entre cada uno";
+  $("sub").textContent = "Prepárate";
+  for(const n of [3,2,1]){ $("big").textContent = n; beep(880,.15); await sleep(1000); }
+
+  document.body.className = "go";
+  $("big").textContent = "0"; $("sub").textContent = "¡Salta!";
+  goSound(); lastA = null; recording = true;
+  limitTimer = setTimeout(finish, m === "pogo" ? 20000 : 30000);
+}
+function finishSoon(){ clearTimeout(finishTimer); finishTimer = setTimeout(finish, 600); }
+
+function finish(){
+  if(!recording) return;
+  recording = false; clearTimeout(limitTimer); clearTimeout(finishTimer);
+  document.body.className = "";
+  beep(1320,.25); setTimeout(()=>beep(1760,.6),300);
+  if(wake){ wake.release(); wake = null; }
+  $("pogo").disabled = $("cmj").disabled = false;
+  showResults();
+}
+
+function showResults(){
+  $("test").hidden = true; $("results").hidden = false;
+  $("rtitle").textContent = (mode === "pogo" ? "Pogos" : "Saltos máximos") + " · " + jumps.length + " detectados";
+  const best = jumps.reduce((b,j,i)=> j.h > (jumps[b]?.h ?? -1) ? i : b, 0);
+  const bestH = jumps[best]?.h || 0;
+  const hasP = jumps.some(j=>j.p!=null), isPogo = mode === "pogo";
+  let html = "<tr><th>#</th><th>Vuelo ms</th><th>Altura cm</th>" +
+    (isPogo ? "<th>Contacto ms</th><th>RSI</th>" : "") + (hasP && !isPogo ? "<th>Potencia W</th>" : "") + "</tr>";
+  jumps.forEach((j,i)=>{
+    const cls = i === best ? "best" : j.h < bestH*0.9 ? "low" : "";
+    html += `<tr class="${cls}"><td>${i+1}</td><td>${(j.ft*1000).toFixed(0)}</td><td>${j.h.toFixed(1)}</td>` +
+      (isPogo ? `<td>${j.ct?(j.ct*1000).toFixed(0):"—"}</td><td>${j.rsi?j.rsi.toFixed(2):"—"}</td>` : "") +
+      (hasP && !isPogo ? `<td>${j.p!=null?j.p.toFixed(0):"—"}</td>` : "") + "</tr>";
+  });
+  $("tbl").innerHTML = jumps.length ? html : "";
+  if(!jumps.length){
+    $("summary").innerHTML = "No detecté saltos. Revisa que el teléfono vaya firme contra el pecho y mira si la línea negra baja de la roja al saltar. Copia los datos y pégamelos para ajustar el umbral.";
+  } else {
+    const avg = jumps.reduce((s,j)=>s+j.h,0)/jumps.length;
+    const last = jumps[jumps.length-1].h;
+    const drop = bestH ? (1 - last/bestH)*100 : 0;
+    const rs = jumps.filter(j=>j.rsi); const rsiAvg = rs.length ? rs.reduce((s,j)=>s+j.rsi,0)/rs.length : null;
+    $("summary").innerHTML = `Mejor <b>${bestH.toFixed(1)} cm</b> · promedio <b>${avg.toFixed(1)} cm</b>` +
+      (rsiAvg ? ` · RSI medio <b>${rsiAvg.toFixed(2)}</b>` : "") +
+      `<br>Último salto ${drop > 0 ? drop.toFixed(0) + " % bajo el mejor" : "igual o mejor que el mejor"}` +
+      (drop > 10 ? " (fatiga: más de 10 %)" : "") +
+      `<br><span style="color:var(--grey)">En rojo, los saltos más de 10 % bajo el mejor. Calibración: ${calib.mean.toFixed(2)} g en reposo.</span>`;
+  }
+}
+
+function dumpText(){
+  const hz = rateT.length>10 ? (rateT.length-1)/(rateT[rateT.length-1]-rateT[0]) : null;
+  return JSON.stringify({mode, mass: parseFloat($("mass").value)||null, hz: hz && +hz.toFixed(1), calib,
+    jumps: jumps.map(j=>({ft:+j.ft.toFixed(3), ct:j.ct&&+j.ct.toFixed(3), h:+j.h.toFixed(1)})),
+    ua: navigator.userAgent, samples});
+}
+$("copy").onclick = async () => {
+  const txt = dumpText();
+  try{ await navigator.clipboard.writeText(txt); $("copy").textContent = "Copiado"; setTimeout(()=>$("copy").textContent="Copiar datos",1500); }
+  catch(e){ const d = $("dump"); d.hidden = false; d.value = txt; d.select(); }
+};
+$("again").onclick = () => { $("results").hidden = true; $("dump").hidden = true; $("test").hidden = false; $("big").textContent = "—"; $("sub").textContent = "Elige una prueba"; $("status").textContent = "Sensor activo"; };
+$("cmj").onclick = () => run("cmj");
+$("pogo").onclick = () => run("pogo");
+</script>
+</body>
+</html>
