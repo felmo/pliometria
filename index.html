@@ -81,7 +81,9 @@
 <script>
 const G = 9.81;
 const TH = 0.5;        // umbral (g) para marcar despegue y aterrizaje
-const FREE = 0.3;      // durante el vuelo debe bajar de esto
+const LAND = 0.9;      // el vuelo solo termina con un impacto sobre esto (ignora oscilaciones en el aire)
+const FREE = 0.2;      // durante el vuelo el mínimo debe bajar de esto
+const FREE_MEAN = 0.35;// y el promedio del vuelo debe quedar bajo esto
 const MIN_FT = 0.08, MAX_FT = 1.0, MAX_CONTACT = 1.0;
 const $ = id => document.getElementById(id);
 
@@ -115,21 +117,26 @@ function onMotion(e){
 }
 const cross = (t0,a0,t1,a1,th) => a1===a0 ? t1 : t0 + (th-a0)/(a1-a0)*(t1-t0);
 
+let upT = null, sumA = 0, nA = 0;
 function detect(t,a){
-  if(lastA == null) return;
-  if(!below && lastA >= TH && a < TH){ below = true; downT = cross(lastT,lastA,t,a,TH); minA = a; return; }
-  if(below){
-    minA = Math.min(minA, a);
-    if(lastA <= TH && a > TH){
-      below = false;
-      const up = cross(lastT,lastA,t,a,TH), ft = up - downT;
-      if(minA < FREE && ft >= MIN_FT && ft <= MAX_FT){
-        const ct = landT != null && downT - landT < MAX_CONTACT ? downT - landT : null;
-        addJump(ft, ct);
-        landT = up;
-      }
-    }
+  if(lastA == null || jumps.length >= target) return;
+  if(!below){
+    if(lastA >= TH && a < TH){ below = true; downT = cross(lastT,lastA,t,a,TH); upT = null; minA = a; sumA = a; nA = 1; }
+    return;
   }
+  if(lastA <= TH && a > TH) upT = cross(lastT,lastA,t,a,TH);
+  if(a > LAND){
+    below = false;
+    const land = upT ?? t, ft = land - downT, mean = sumA / nA;
+    if(minA < FREE && mean < FREE_MEAN && ft >= MIN_FT && ft <= MAX_FT){
+      const ct = landT != null && downT - landT < MAX_CONTACT ? downT - landT : null;
+      addJump(ft, ct);
+      landT = land;
+    }
+    return;
+  }
+  if(t - downT > MAX_FT){ below = false; return; }
+  minA = Math.min(minA, a); sumA += a; nA++;
 }
 
 function addJump(ft, ct){
